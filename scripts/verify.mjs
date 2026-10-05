@@ -373,8 +373,9 @@ async function main() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: '답변은 얼마나 걸리나요?' }),
       });
-      assert(res.status === 200, `HTTP ${res.status} / ${await res.text()}`);
+      // 본문은 한 번만 읽을 수 있으므로, assert 메시지 안에서 읽지 말 것.
       const text = await res.text();
+      assert(res.status === 200, `HTTP ${res.status} / ${text.slice(0, 300)}`);
       assert(text.trim().length > 0, '응답 본문이 비어 있습니다.');
       sessionId = res.headers.get('x-chat-session');
       assert(sessionId, 'X-Chat-Session 헤더가 없습니다.');
