@@ -2,13 +2,21 @@ node_modules/
 .next/
 out/
 build/
+next-env.d.ts
+*.tsbuildinfo
+.DS_Store
+
+# 로컬 환경변수 (실제 키가 들어 있음)
 .env
 .env.local
 .env*.local
-next-env.d.ts
-*.tsbuildinfo
+# 단, 예시 파일은 추적한다 — 필수 환경변수 문서 역할
+!.env.example
+
+# Vercel CLI 가 만드는 프로젝트 연결 정보
 .vercel
-.DS_Store
+
+# 이 PC 전용 포터블 런타임 / 검증 산출물
 .runtime/
 .node-runtime/
 verify-report.json
