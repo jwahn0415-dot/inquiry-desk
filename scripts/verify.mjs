@@ -301,6 +301,10 @@ async function main() {
   // 정리는 중간에 실패해도 반드시 돌아야 하므로 바깥 스코프에 둡니다.
   const jar = new CookieJar();
 
+  // 배포본 검사(--base)에서는 목 서버를 끼울 수 없으므로, 대상 서버가
+  // 텔레그램을 실제로 쏠 수 있는 상태인지 헬스체크로 받아 둡니다.
+  let remoteTelegramConfigured = false;
+
   /**
    * 이 실행이 DB 에 남긴 것을 전부 지웁니다. id 를 못 받은 채 실패해도
    * 테스트용 이메일과 방문자 키로 찾아낼 수 있어야 고아 행이 남지 않습니다.
@@ -356,6 +360,7 @@ async function main() {
       const body = await res.json();
       assert(res.status === 200, `HTTP ${res.status} / ${JSON.stringify(body)}`);
       assert(body.checks?.database === 'ok', `DB 상태: ${body.checks?.database}`);
+      remoteTelegramConfigured = body.checks.telegram === 'configured';
       return `DB ok, AI=${body.checks.ai}, 텔레그램=${body.checks.telegram}`;
     });
 
@@ -531,6 +536,21 @@ async function main() {
         );
         assert(row.telegram_notified_at, 'telegram_notified_at 이 비어 있습니다.');
         return `status=${row.telegram_status}`;
+      });
+    } else if (remoteTelegramConfigured) {
+      // 배포본에 토큰이 꽂혀 있으면, 방금 넣은 문의가 실제로 발송되었는지
+      // 확인합니다. 여기서 sent 면 진짜 텔레그램으로 한 통 나간 것입니다.
+      await step('실제 텔레그램 발송(배포본)', async () => {
+        const [row] = await db.select(
+          'inquiries',
+          `select=telegram_status,telegram_notified_at,telegram_error&id=eq.${enc(inquiryId)}`,
+        );
+        assert(
+          row.telegram_status === 'sent',
+          `telegram_status=sent 예상, 실제 ${row.telegram_status} (${row.telegram_error ?? '-'})`,
+        );
+        assert(row.telegram_notified_at, 'telegram_notified_at 이 비어 있습니다.');
+        return '텔레그램으로 실제 발송됨 — 수신함을 확인하세요';
       });
     }
 
