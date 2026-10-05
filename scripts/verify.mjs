@@ -207,6 +207,11 @@ async function waitForServer(base, timeoutMs) {
 // Supabase REST 직접 조회 (앱을 믿지 않고 DB 를 직접 확인)
 // --------------------------------------------------------------------------
 
+/** PostgREST 필터 값 인코딩. 특히 '+' 는 인코딩하지 않으면 공백이 된다. */
+function enc(value) {
+  return encodeURIComponent(value);
+}
+
 function makeDb(url, key) {
   const base = `${url.replace(/\/$/, '')}/rest/v1`;
   const headers = {
@@ -293,6 +298,22 @@ async function main() {
   let server = null;
   let base = EXTERNAL_BASE;
 
+  // 정리는 중간에 실패해도 반드시 돌아야 하므로 바깥 스코프에 둡니다.
+  const jar = new CookieJar();
+
+  /**
+   * 이 실행이 DB 에 남긴 것을 전부 지웁니다. id 를 못 받은 채 실패해도
+   * 테스트용 이메일과 방문자 키로 찾아낼 수 있어야 고아 행이 남지 않습니다.
+   */
+  async function purgeTestData() {
+    const visitorKey = jar.get('idq_visitor');
+    // 값은 반드시 인코딩할 것. 테스트 이메일의 '+' 가 쿼리스트링에서는
+    // 공백으로 풀려서, 인코딩하지 않으면 아무것도 지우지 못한다.
+    await db.remove('inquiries', `email=eq.${enc(testEmail)}`);
+    await db.remove('chat_sessions', `email=eq.${enc(testEmail)}`);
+    if (visitorKey) await db.remove('chat_sessions', `visitor_key=eq.${enc(visitorKey)}`);
+  }
+
   try {
     if (!EXTERNAL_BASE) {
       telegram = await startTelegramMock();
@@ -328,8 +349,6 @@ async function main() {
         throw new Error('server-boot-failed');
       }
     }
-
-    const jar = new CookieJar();
 
     // --- 1. 헬스체크 ------------------------------------------------------
     await step('헬스체크 /api/health', async () => {
@@ -529,10 +548,32 @@ async function main() {
 
     // --- 11. 정리 ---------------------------------------------------------
     await step('테스트 데이터 정리', async () => {
-      if (inquiryId) await db.remove('inquiries', `id=eq.${inquiryId}`);
-      if (sessionId) await db.remove('chat_sessions', `id=eq.${sessionId}`);
-      const leftover = await db.select('inquiries', `email=eq.${testEmail}&select=id`);
-      assert(leftover.length === 0, `${leftover.length}개 행이 남았습니다.`);
+      await purgeTestData();
+
+      // 방금 지운 조건 그대로 다시 묻지 않는다. 그 조건이 틀렸으면 검사까지
+      // 같이 틀려서 "0개 남음" 으로 통과해버린다. 테스트 도메인 전체를 훑어
+      // 이번 실행뿐 아니라 과거 실행이 흘린 행까지 잡는다.
+      const leftoverInquiries = await db.select(
+        'inquiries',
+        'select=id,email&email=like.*@inquiry-desk.test',
+      );
+      assert(
+        leftoverInquiries.length === 0,
+        `문의 ${leftoverInquiries.length}개가 남았습니다: ${leftoverInquiries
+          .map((r) => r.email)
+          .join(', ')}`,
+      );
+
+      if (sessionId) {
+        const leftoverMessages = await db.select(
+          'chat_messages',
+          `select=id&session_id=eq.${enc(sessionId)}`,
+        );
+        assert(
+          leftoverMessages.length === 0,
+          `대화 ${leftoverMessages.length}개가 남았습니다.`,
+        );
+      }
       return '문의/세션/메시지 삭제 완료';
     });
   } catch (err) {
@@ -540,6 +581,15 @@ async function main() {
       fail(currentStep ?? '예상치 못한 오류', err.message);
     }
   } finally {
+    // 위에서 어디서 멎었든, 이 실행이 남긴 흔적은 지우고 끝냅니다.
+    try {
+      await purgeTestData();
+    } catch (cleanupErr) {
+      console.log(
+        `  [33mWARN[0m  테스트 데이터 정리 실패 — 직접 지워야 할 수 있습니다 (${testEmail}): ` +
+          (cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)),
+      );
+    }
     if (server && !server.killed) {
       server.kill();
       await new Promise((r) => setTimeout(r, 500));

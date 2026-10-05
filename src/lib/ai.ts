@@ -7,13 +7,16 @@ export const AI_MODEL = process.env.AI_MODEL?.trim() || 'openai/gpt-4o-mini';
 export const STUB_MODEL = 'stub:faq-match';
 
 /**
- * Gateway 키가 꽂혀 있는지. Vercel 에 배포되면 OIDC 토큰으로도 인증되므로
- * 둘 중 하나라도 있으면 실제 모델을 씁니다.
+ * Gateway 를 실제로 호출해볼 만한 상태인지.
+ *
+ * VERCEL_OIDC_TOKEN 은 Vercel 런타임 위에서만 게이트웨이 인증에 쓰입니다.
+ * `vercel link` 가 로컬 .env.local 에도 이 토큰을 써 넣기 때문에, 토큰이
+ * 있다는 이유만으로 "설정됨" 으로 보면 로컬에서 인증 실패가 납니다.
+ * 그래서 Vercel 위에서 돌 때만 OIDC 를 인정합니다.
  */
 export function gatewayConfigured(): boolean {
-  return Boolean(
-    process.env.AI_GATEWAY_API_KEY?.trim() || process.env.VERCEL_OIDC_TOKEN?.trim(),
-  );
+  if (process.env.AI_GATEWAY_API_KEY?.trim()) return true;
+  return process.env.VERCEL === '1' && Boolean(process.env.VERCEL_OIDC_TOKEN?.trim());
 }
 
 export type ChatTurn = { role: 'user' | 'assistant'; content: string };
@@ -116,6 +119,16 @@ export function streamReply({
         controller.enqueue(encoder.encode(delta));
       };
 
+      const question =
+        [...turns].reverse().find((t) => t.role === 'user')?.content ?? '';
+
+      const streamStub = async () => {
+        for (const piece of chunkText(buildStubReply(question))) {
+          push(piece);
+          await sleep(18);
+        }
+      };
+
       try {
         if (useGateway) {
           const messages: ModelMessage[] = turns.slice(-CONTEXT_TURNS * 2).map((t) => ({
@@ -137,20 +150,29 @@ export function streamReply({
           promptTokens = usage.inputTokens ?? null;
           completionTokens = usage.outputTokens ?? null;
         } else {
-          const question = [...turns].reverse().find((t) => t.role === 'user')?.content ?? '';
-          for (const piece of chunkText(buildStubReply(question))) {
-            push(piece);
-            await sleep(18);
-          }
+          await streamStub();
         }
       } catch (err) {
         error = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
-        const notice =
-          '\n\n죄송합니다. 지금 답변을 생성하지 못했습니다. 잠시 후 다시 시도해 주시거나, 아래 문의폼으로 남겨주시면 담당자가 직접 답변드립니다.';
-        try {
-          push(notice);
-        } catch {
-          // 클라이언트가 이미 끊은 경우
+
+        if (text.length === 0) {
+          // 한 글자도 못 보낸 채 실패했다면 방문자에게 오류를 보일 이유가 없습니다.
+          // 설정 파일의 FAQ 로 답하고, 실패 사실은 DB 에만 남깁니다.
+          model = `${model} → ${STUB_MODEL} (fallback)`;
+          try {
+            await streamStub();
+          } catch {
+            // 클라이언트가 이미 끊은 경우
+          }
+        } else {
+          // 답변이 이미 나가던 중 끊긴 경우는 솔직히 알리는 편이 낫습니다.
+          try {
+            push(
+              '\n\n죄송합니다. 답변을 끝까지 전하지 못했습니다. 다시 질문해 주시거나, 아래 문의폼으로 남겨주시면 담당자가 직접 답변드립니다.',
+            );
+          } catch {
+            // 클라이언트가 이미 끊은 경우
+          }
         }
       } finally {
         try {
