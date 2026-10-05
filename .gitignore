@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+build/
+.env
+.env.local
+.env*.local
+next-env.d.ts
+*.tsbuildinfo
+.vercel
+.DS_Store
+.runtime/
+.node-runtime/
+verify-report.json
